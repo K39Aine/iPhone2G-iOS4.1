@@ -2,38 +2,43 @@
 
 # iPhone 2G (`M68AP`) — iOS 4.1 (`8B117`) 移植项目
 
-在初代 **iPhone 2G（`iPhone1,1` / `M68AP`，S5L8900）** 上构建并**不刷写 NOR 与基带**、以**非完美引导（Tethered Boot）**方式运行 **iPhone 3G（`iPhone1,2` / `N82AP`）iOS 4.1（`8B117`）** 的完整工具链与技术文档。
+在初代 **iPhone 2G（`iPhone1,1` / `M68AP`，S5L8900）** 上构建并运行 **iPhone 3G（`iPhone1,2` / `N82AP`）iOS 4.1（`8B117`）** 的完整可复现工具链与发布套件 —— 默认采用**零 NOR/基带写入的不完美引导（Tethered Boot）**，同时支持**可选 Cydia 越狱（`--jailbreak`）**、**可选完美冷启动引导（`--untethered`）**、**可选 SpringBoard 功能开关**以及**可选 Verbose Boot 开关**（默认开启滚动日志；传入 `--no-verbose-boot` 可恢复默认苹果标志开机）。
 
 > **防止变砖保障**：
-> - **无 `.bbfw` 基带固件**：构建与刷入流程严格校验并排除任何 `.bbfw` 文件（`idevicerestore -e -c -x -R`），完整保留初代 2G 原厂基带。
-> - **无 NOR 擦写**：板载 NOR 保持原厂 iOS 3.1.3（`7E18`），4.1 内核的 `AppleEffaceableNOR` 已被重定向至纯内存存储，绝不读写 NOR Flash。
-> - **可逆**：由于板载 NOR 与基带未被修改，随时强制重启进入 DFU/恢复模式并刷回官方 `iPhone1,1_3.1.3_7E18_Restore.ipsw` 即可恢复原厂 3.1.3 系统。
-> - **电脑引导启动**：由于 NOR 中原厂 3.1.3 `LLB`/`iBoot` 仅信任原厂签名，每次冷启动均需先进入兼容的无签名引导 DFU 状态，再通过电脑执行 `./scripts/tethered_boot.sh` 引导进入 4.1。
+> - **无 `.bbfw` 基带固件**：所有模式（含 `--jailbreak` 与 `--untethered`）均严格校验并排除任何 `.bbfw` 文件，完整保留初代 2G 原厂基带。
+> - **默认非完美模式（`-x`）零 NOR 擦写**：板载 NOR 保持原厂 iOS 3.1.3（`7E18`），4.1 内核的 `AppleEffaceableNOR` 已被重定向至纯内存存储。
+> - **可选完美引导模式（`--untethered`）**：仅写入经校验的 3.1.3 `LLB`、GPT 修补版 `iBoot` 与混合 `DeviceTree`（总计 `649,944 B`，比原厂少 `4,364 B`，NVRAM `0xFC000` 前保留约 `300 KiB` 余量），必须经过 `--write-nor-untethered --confirm-nor-write` 双重确认，且绝不触碰基带。
+> - **完全可逆**：S5L8900 BootROM 不可篡改且基带未动，随时长按 `电源键 + Home`（10 秒）-> `Home`（10 秒）进入 DFU/恢复模式刷回官方 `iPhone1,1_3.1.3_7E18_Restore.ipsw` 即可恢复原厂 3.1.3 系统。
 
 ---
 
-## 当前功能与硬件状态（`h5sandbox` 阶段）
+## 当前功能与硬件状态（所有已知问题已全部修复）
 
-以下状态均已通过 `h5sandbox` 版本在 **iPhone 2G（`iPhone1,1` / `M68AP`）实机** 验证确认：
+以下状态均已在 **iPhone 2G（`iPhone1,1` / `M68AP`）实机** 验证确认：
 
 | 模块 / 功能 | 当前状态 | 实测详情与说明 |
 |---|---|---|
 | 实体按键 | **正常** | 电源键（Hold）、Home 键（Menu）、音量加减、静音拨片全部工作正常 |
 | 多点触控 | **正常** | 保留 M68 `spi2` 触控控制器与 3.1.3 触控固件，触摸响应正常 |
 | 30-pin 尾插 | **正常** | USB 复用枚举（`0x05ac:0x1290`）、充电、`idevicesyslog` 与 `ideviceinfo` 均正常 |
-| 基带通信 | **正常** | `MuxIOH5Adapter` 移植 + `Sandbox.kext` H5 放行修复后：可正常读取 IMEI，SIM 就绪，并已接收到 **2G 手机信号** |
-| Wi-Fi | **正常（有限制）** | `AppleMRVL868x` 可正常连接网络；**已知问题**：连接已保存网络第二次会失败，需先点击“忽略此网络（Forget）”再重新输入密码连接 |
-| 蓝牙 | **正常** | 在本次 `h5sandbox` 构建中已可正常开启（`BTServer` / `BlueTool` / `AppleBasebandUserClient` 初始化通过） |
+| 基带通信 | **正常** | `MuxIOH5Adapter` 移植 + `Sandbox.kext` H5 放行修复后：可正常读取 IMEI，SIM 就绪，并已接收到 **2G 手机信号**（`04.05.04_G`） |
+| Wi-Fi（含自动重连） | **正常** | `AppleMRVL868x` 连接及断开重连已平稳可用 |
+| 蓝牙 | **正常** | 正常开启（`BTServer` / `BlueTool` / `AppleBasebandUserClient` 初始化通过） |
 | 电池状态 | **正常** | PMU 电量百分比与充电状态正常读取（已通过 DeviceTree `/charger/pmu-measured` 修复 0% 问题） |
 | 后置相机 | **正常** | 可正常取景拍照 |
 | 3.5mm 耳机接口 | **正常** | 插入有线耳机音频输出正常（`hp_detect` 检测正常） |
-| 锁屏密码 | **正常** | 包括 **4 位简易密码**已修复可用（通过纯内存可变 `BAG1` 区域与内存 system keybag 自动初始化实现） |
-| 电脑同步（Sync） | **异常（可绕开）** | 连接同步时可能异常弹出需要输入密码的提示框，**点击“取消”即可继续正常同步** |
-| 睡眠（DeepSleep） | **异常** | 设备一旦进入深睡（DeepSleep）会直接睡死，无法唤醒（需长按电源+Home 强制重启） |
-| 底部扬声器（外放） | **无声** | `mediaserverd` 中 `VirtualAudio` 报错 `RoutingManager.cpp{392}: "Unable to set category."` -> `error 560227702`（`!dev`） |
-| 麦克风 | **不可用** | 录音与通话麦克风无输入（同样受限于 `WM8758` 与 `WM8991` 的 `VirtualAudio` 路由不匹配） |
-| 震动器 | **不可用** | M68AP 硬件不使用 N82AP 的 PWM 震动节点，需要补齐 M68 原生震动控制通路 |
-| 传感器 | **不可用** | 环境光传感器（`als,tsl2561`）及距离传感器尚未适配 |
+| 锁屏密码与重启保留 | **正常** | **已修复！** 通过 `keybagd` `effaceable_bag1.bin` 持久化与 `main()` 始终加载 / 跳过 `fatality()` NOP 修复，包括 4 位简易密码在内重启后完整保留 |
+| 电脑同步（iTunes Sync） | **正常** | USB 同步稳定可用 |
+| 睡眠（DeepSleep） | **正常** | **已修复！** 通过独立 `0x80333A34` 跳板消除 `AppleSerialMultiplexer::bsdIoctl` `0x803483e8 -> 0x8034841e` 分支冲突，实机深睡与唤醒已恢复正常 |
+| 底部扬声器（外放） | **正常** | **已修复！** 移植 3.1.3 M68AP `VirtualAudio`（含 3 处 4.1 兼容性修补）配合 4.1 `CommCenter` M68 基带音频路由 |
+| 麦克风 | **正常** | **已修复！** 内置麦克风录音与采集恢复正常 |
+| 震动器 | **正常** | **已修复！** Hook `mediaserverd` `_CMSessionMgrVibrateForSystemSound`（`0xb788 -> 0x1a04`）调用 `CoreTelephony` `_CTServerConnectionSetVibratorState` 驱动 M68 基带马达 |
+| 传感器（重力/距离/光线） | **正常** | **实机验证可用！** 重力旋转（`LIS302DL`）、距离传感器（`Z1F50`）与环境光传感器（`TSL2561`）全部工作正常 |
+| 序列号与型号显示 | **正常** | **已修复！** 保留 `iBEC @ 0x7bf0` / `iBoot @ 0x11f30` 与 `FindNode(0, "", &root)` 共用的空字符串字面量，设置「关于本机」及 `ideviceinfo` 中序列号、型号、地区代码、MLB 均完整显示 |
+| Cydia 越狱 + OpenSSH（`--jailbreak`） | **可选（正常）** | 12 处已审计 `8B117` ARMv6 内核越狱补丁 + Cydia、APT、dpkg、MobileSubstrate、OpenSSH（实机验证正常） |
+| 完美冷启动引导（`--untethered`） | **可选（正常）** | 3.1.3 `LLB` + GPT 补丁版 `iBoot` 写入 NOR 后可断电冷启动直接进入 iOS 4.1（实机验证正常） |
+| SpringBoard 功能开关 | **可选（正常）** | 支持 `--homescreen-wallpaper`（桌面壁纸）、`--multitasking`（后台多任务）、`--battery-percentage`（电量百分比） |
+| Verbose Boot（滚动启动日志） | **可选（默认开启）** | 默认开启 `-v` 滚动内核日志；传入 `--no-verbose-boot`（或在 `./flash_m68.sh` 向导中选 `n`）即可以**原厂 Apple 标志**显示开机 |
 
 ---
 
@@ -48,21 +53,25 @@ iPhone2G-iOS4.1/
 ├── LICENSE                      # MIT 协议（含 tools/macos 第三方工具许可证说明）
 ├── requirements.txt             # Python 依赖（pycryptodome）
 ├── build_all.sh                 # 一键端到端复现构建脚本
+├── flash_m68.sh                 # 交互式 macOS 构建/刷机/引导工具箱（自动屏蔽访达）
 ├── ipsw/
 │   └── README.md                # 所需的两个官方原厂 IPSW 文件名与 SHA-256 校验值
 ├── scripts/
 │   ├── unpack_ipsw.py           # 从原厂 IPSW 解密内核、DeviceTree、iBoot 等组件
 │   ├── parse_dt.py              # 二进制 DeviceTree 解析与结构对比工具
-│   ├── analyze_kernels.py       # （仅 Git 仓库）内核 Mach-O 段与 __PRELINK_INFO kext 对比工具
+│   ├── analyze_kernels.py       # 内核 Mach-O 段与 __PRELINK_INFO kext 对比工具
 │   ├── vfdecrypt.py             # 纯 Python 实现 encrcdsa v2 DMG 解密器
 │   ├── hfs_audit.py             # 纯 Python UDIF blkx + HFS+/HFSX 只读审计工具
 │   ├── decrypt_and_audit_fs.py  # 解密 3.1.3 RootFS、4.1 RootFS 与 4.1 恢复 Ramdisk
 │   ├── build_hybrid_dt.py       # 构建 M68AP 混合 4.1 DeviceTree IMG3
-│   ├── patch_bootchain.py       # 修补 LLB/iBSS/iBEC/iBoot 与 4.1 内核缓存
-│   ├── patch_ramdisk_usb.py     # 修补 4.1 恢复 Ramdisk USB 配置与 asr 校验
-│   ├── build_custom_ipsw.py     # 定制 4.1 RootFS 并生成 out/custom_ipsw_4.1_m68ap/
-│   ├── tethered_boot.sh         # 内存引导脚本（支持 --check、--diag、--ramdisk、--kc）
-│   └── flash_4.1_rootfs.sh      # 安全刷写 RootFS 脚本（强制 -e -c -x -R 与零 .bbfw 校验）
+│   ├── patch_bootchain.py       # 修补 LLB/iBSS/iBEC/iBoot 与 4.1 内核缓存（支持 --no-verbose-boot）
+│   ├── patch_ramdisk_usb.py     # 修补 4.1 恢复 Ramdisk USB 配置、asr 校验与 SystemPartitionSize=800
+│   ├── build_custom_ipsw.py     # 定制 4.1 RootFS（含震动/keybagd/开关）并生成 out/custom_ipsw_4.1_m68ap/
+│   ├── build_m68_jb.py          # 可选 Cydia 越狱 + OpenSSH 内核与 IPSW 构建 -> out/custom_ipsw_4.1_m68ap_jb/
+│   ├── build_m68_untethered.py  # 可选 M68AP 完美越狱 NOR 引导链与缓存区生成 -> out/untethered_m68ap/
+│   ├── test_untethered_ram.sh   # 零 NOR 写入 RAM fsboot 完美 iBoot 安全验证脚本
+│   ├── tethered_boot.sh         # 原生 Pwnage 2.0（--pwn）与内存引导（--check/--ramdisk/--jb/--no-verbose-boot/--dry-run）
+│   └── flash_4.1_rootfs.sh      # 安全刷写脚本（-e -c -x -R、--jailbreak、--write-nor-untethered --confirm-nor-write、零 .bbfw）
 └── tools/
     └── macos/                   # 随库附带的 macOS 通用架构（x86_64 + arm64）命令行工具及动态库
         ├── dmg, hfsplus, xpwntool, irecovery, idevicerestore, idevicesyslog, ideviceinfo, usbmuxd
@@ -83,12 +92,13 @@ iPhone2G-iOS4.1/
 - **附带 macOS CLI 工具（`tools/macos/`）**：
   - 来自 `xpwn`：`xpwntool`、`dmg`、`hfsplus`（仅依赖 macOS 系统 `libz` / `libbz2` / `libSystem`）
   - 来自 `libimobiledevice`：`irecovery`、`idevicerestore`、`idevicesyslog`、`ideviceinfo`、`usbmuxd` 及全部 7 个 `@executable_path/lib/*.dylib` 依赖库（`libimobiledevice`、`libirecovery`、`libusbmuxd`、`libimobiledevice-glue`、`libplist`、`libtatsu`、`libideviceactivation`）
-- **设备进入前置环境（外部工具）**：
-  - Windows 上的 **iREB**（选择 **iPhone 2G** 模式），用于将 **WTF Mode** 下的初代 iPhone 2G（S5L8900）置入 **Pwned DFU** 状态。（*若在 macOS 虚拟机中运行 Windows，需确保访达不会抢先接管 WTF Mode 导致提前跳进普通 DFU；不熟悉关闭访达接管的用户不建议在虚拟机内操作。Windows 端也请确保关闭 iTunes 避免自动抢占。*）
+- **原生 macOS Pwnage 2.0 引导入口（无需 Windows / 无需 iREB）**：
+  - `./build_all.sh` 自动生成 `out/WTF.s5l8900xall.pwned.dfu`（Pwnage 2.0，`SRTG: iBoot-636.66.3x`，与 Legacy-iOS-Kit `device_s5l8900xall()` 逐字节一致）。
+  - `./flash_m68.sh` 与 `./scripts/tethered_boot.sh --pwn` 会自动临时挂起 macOS 访达设备守护进程（`AMPDevicesAgent` / `AMPDeviceDiscoveryAgent` / `MobileDeviceUpdater`），防止访达在 WTF Mode（`0x1222`）抢先写入原厂载荷。在 USB-C / Apple Silicon Mac 上建议使用简单的单口 USB-C 转 USB-A 转接头连接，避免复杂多口扩展坞。
 
 ### 一键复现构建
 
-> **Release 压缩包说明**：GitHub Release 压缩包（`iPhone2G-iOS4.1-h5sandbox-release.zip`）仅打包构建/刷机脚本、macOS 通用 CLI 工具与文档，**不包含任何苹果原厂或修改后的固件**。下载解压（或克隆本仓库）后，将两份官方 IPSW 放入 `ipsw/` 并在本地执行 `./build_all.sh` 即可完成构建。
+> **Release 压缩包说明**：Release 压缩包（`iPhone2G-iOS4.1-release.zip`）仅打包构建/刷机脚本、macOS 通用 CLI 工具与文档，**不包含任何苹果原厂或修改后的固件**。下载解压（或克隆本仓库）后，将两份官方 IPSW 放入 `ipsw/`（或通过 `./flash_m68.sh` `[1]` 自动下载 `iPhone1,2` 4.1）并在本地构建即可。
 
 1. 安装依赖与 Xcode Command Line Tools：
    ```zsh
@@ -98,13 +108,20 @@ iPhone2G-iOS4.1/
 2. 将两份未修改的苹果原厂固件放入 `ipsw/` 目录（详见 [`ipsw/README.md`](ipsw/README.md)）：
    - `ipsw/iPhone1,1_3.1.3_7E18_Restore.ipsw`（`SHA-256: ae27cb853cb57ba679f576400bee71ffe689ccd55763383ec8b9c6f422874e4e`）
    - `ipsw/iPhone1,2_4.1_8B117_Restore.ipsw`（`SHA-256: c3b82ba016c633bfe3b52b6758e3c208135c32bbd33c54790c84d37d21dee3e9`）
-3. 执行完整构建：
+3. 执行完整构建（或直接运行 `./flash_m68.sh` 启动交互式向导）：
    ```zsh
    ./build_all.sh
    ```
-   可选参数：`./build_all.sh --diag-variants` 会额外在 `out/diag/` 生成用于二分排错的诊断内核（如 `noh5`、`h5trace`、`h5_screenlog`）。
+   可选参数：
+   - `--jailbreak` / `--jb`：额外构建内置 Cydia / APT / MobileSubstrate / OpenSSH 的越狱内核与刷机包 `out/custom_ipsw_4.1_m68ap_jb/`（加 `--no-openssh` 可不装 OpenSSH，加 `--stashing` 可启用 stashing）。
+   - `--untethered`：额外在 `out/untethered_m68ap/` 下生成经验证的 M68AP 完美 NOR 引导链与暂存 IPSW（绝不自动刷写）。
+   - `--no-verbose-boot`：关闭 `-v` 与 `debug=0x14e` 启动参数，使设备以**默认 Apple 标志**开机（Verbose Boot **默认开启**）。
+   - `--homescreen-wallpaper`：在 `M68AP.plist` 中开启主屏幕壁纸（默认与原版 ARMv6 4.1 一致关闭）。
+   - `--multitasking`：在 `M68AP.plist` 中开启后台多任务（`multitasking=True`）。
+   - `--battery-percentage`：在 `M68AP.plist` 中开启电池百分比开关（`gas-gauge-battery=True`）。
+   - `--diag-variants`：额外在 `out/diag/` 生成用于二分排错的诊断内核（如 `noh5`、`h5trace`、`h5_screenlog`）。
 
-4. 构建完成后，请按照 **[`FLASHING.zh-CN.md`](FLASHING.zh-CN.md)** 执行刷入与引导。
+4. 构建完成后，请运行 `./flash_m68.sh` 或按照 **[`FLASHING.zh-CN.md`](FLASHING.zh-CN.md)** 执行刷入与引导。
 
 ---
 
@@ -119,7 +136,7 @@ iPhone2G-iOS4.1/
   - **修复 `gBootArgs.virtBase`（`0xc0000000 -> 0x80000000`）**：将 `movs r3, #0xc0`（`c0231b064360`）改为 `movs r3, #0x80`，匹配 iOS 4.1 内核虚拟地址布局。
   - **内核缓存路径**：将 `kernelcache.s5l8900x` 缩短为 `.../kernelcache`。
   - **修复 `RAMDisk` 物理地址传递（`patch_ramdisk_phys`）**：将 `59466368326882460868a168c91a5144` 替换为 `6368a168c91a09188a46584600683268`，确保 `/chosen/memory-map/RAMDisk` 记录物理地址而非虚拟地址，满足 4.1 `ml_static_ptovirt` 要求。
-  - **解锁发布版 `iBEC` 普通引导参数与 `debug-enabled`**：将 `0x7bf0` 字面量指针从 `0x18013684` 重定向至 `0x18016be8`（`-v debug=0x14e amfi=0xff cs_enforcement_disable=1`），并在 `0x7f3a`（`03f0fdfc -> 01200120`）强制开启 `/chosen/debug-enabled=1`。
+  - **解锁发布版 `iBEC` 普通引导参数与 `debug-enabled`**：改写单次引用的 `snprintf` `"%s "` 格式串指针 `@ 0x7ea8`（`0x18013ff0 -> 0x18016be8`，写入 `-v debug=0x14e amfi=0xff amfi_get_out_of_my_way=1 cs_enforcement_disable=1 `；若指定 `--no-verbose-boot` 则省略 `-v debug=0x14e`），同时完整保留与 `FindNode(0, "", &root)` 共用的空字符串 `@ 0x7bf0`（`0x18013684`），彻底解决序列号/型号/地区/MLB 空白问题；并在 `0x7f3a`（`03f0fdfc -> 01200120`）解锁 `/chosen/debug-enabled=1`。
 
 ### 2. 混合 DeviceTree（`scripts/build_hybrid_dt.py`）
 以 `3.1.3 M68AP` 设备树为基底并分配新 `AAPL,phandle`：
@@ -135,7 +152,7 @@ iPhone2G-iOS4.1/
 10. 将 `effaceable` 子节点挂入 `/arm-io/nor-flash` 供 `AppleEffaceableNOR` 匹配，同时**保持 `/arm-io/nor-flash/raw-device` 及 `spi2` 多点触控节点原样不变**。
 
 ### 3. iOS 4.1 内核缓存补丁（`scripts/patch_bootchain.py`）
-基于 `iPhone1,2`（`N82AP`）4.1（`8B117`）Mach-O（`8,015,872 B`），经 `xpwntool` 重压缩为未加密 `complzss` IMG3（`kernelcache.m68ap.4.1.img3`，解压后 Mach-O SHA-256：`9ef8a7c74bc181771db1b23c40cbf79ae7069b1ded889568ea9ba5e4e4c6deee`）：
+基于 `iPhone1,2`（`N82AP`）4.1（`8B117`）Mach-O（`8,015,872 B`），经 `xpwntool` 重压缩为未加密 `complzss` IMG3（`kernelcache.m68ap.4.1.img3`，解压后 Mach-O SHA-256：`bab529c39fc1bf9bd31aee06d25408abc6f8816ff735b459ec348eaf25d0941f`）：
 
 1. **`AppleS5L8900XAES::start` 解锁 UID 密钥（`0x57ed00` / `0x805b5d00`）**：
    - 将 `0030a0e3` 改为 `0130a0e3`（`mov r3, #1`），强制 `fHasUIDKey = 1`。
@@ -147,7 +164,7 @@ iPhone2G-iOS4.1/
    - 屏蔽所有 NOR 读写与擦除驱动接口（`getGroupCount=2`、`getUnitSize=4096`、`eraseGroup/writeUnit/readUnit/formatStorage/effaceLocker -> 0`、`isFormatted -> 1`），保证零 NOR 操作。
    - 将 `getLocker`（`0x8060e050`）与 `setLocker`（`0x8060e07a`）跳板至 RWX 洞（`0x80613c00` / `0x80613c50`），后端采用 52 字节纯内存 `BAG1` 缓冲区（`0x80613dfc..0x80613e40`），使 `keybagd` 可正常持久化 `systembag.kb`，**彻底修复 4 位简易密码**。
 5. **移植 3.1.3 `MuxIOH5Adapter` 并恢复 H5 ioctl（`0x803324e0..0x8035c9a0`）**：
-   - 4.1 针对 3G（`N82AP`）移除了 `MuxIOH5Adapter` 仅保留 `MuxIOSPIAdapter`。本补丁将 3.1.3 的 `MuxIOH5Adapter`（`0xc0610e18..0xc0611c8c`，`3700 B` 代码、`1076 B` 字符串、重定位 `163` 个 Thumb 字面量、修正 `MuxBuffer` 字段偏移 `+0x28/+0x2c -> +0x24/+0x28`、构造 `MuxBufferManager::getBuffer` 垫片 `0x80333944 -> 0x8034ae79`）整体移植进 4.1 `BasebandSPI` 死代码洞（`0x803324e0` / `0x80333500`），替换 `MuxIOSPIAdapter` 虚表（`0x8035b400`）与实例大小（`0x80 -> 0x84`），并在 `AppleSerialMultiplexer::bsdIoctl`（`0x80348418`）恢复 `ASMIOCGETFLAGS`（`0x4004792c`）与 `ASMIOCSETFLAGS`（`0xc0087936`）调用 `MuxIOH5Adapter::enableH5`。
+   - 4.1 针对 3G（`N82AP`）移除了 `MuxIOH5Adapter` 仅保留 `MuxIOSPIAdapter`。本补丁将 3.1.3 的 `MuxIOH5Adapter`（`0xc0610e18..0xc0611c8c`，`3700 B` 代码、`1076 B` 字符串、重定位 `163` 个 Thumb 字面量、修正 `MuxBuffer` 字段偏移 `+0x28/+0x2c -> +0x24/+0x28`、构造 `MuxBufferManager::getBuffer` 垫片 `0x80333944 -> 0x8034ae79`）整体移植进 4.1 `BasebandSPI` 死代码洞（`0x803324e0` / `0x80333500`），替换 `MuxIOSPIAdapter` 虚表（`0x8035b400`）与实例大小（`0x80 -> 0x84`），并在 `AppleSerialMultiplexer::bsdIoctl`（`0x80348418`）恢复 `ASMIOCGETFLAGS`（`0x4004792c`）与 `ASMIOCSETFLAGS`（`0xc0087936`）——通过独立跳板 `0x80333A34` 调用 `MuxIOH5Adapter::enableH5`，完整保留 `0x8034841e` 原厂 `movs r0, #0; b 0x803484ec` 落点以修复 CommCenter 睡眠 ioctl（`0x200078c8`）触发的 DeepSleep 睡死问题。
    - 4.1 原生 `AppleBaseband.kext` 内置已保留 `baseband,m68` 匹配项。
 6. **修补 `Sandbox.kext` 内置 `CommCenter` 规则放行 H5 节点（`0x380b9c`、`0x380ec0`、`0x384a38`、`0x384d5c`）**：
    - 4.1 `Sandbox.kext` 编译后的 `CommCenter` AppleMatch 正则字节码（`fo=0x3807a4..0x38624c`）仅放行了 `/dev/mux.spi-baseband` 与 `/dev/dlci.spi-baseband.`，导致 `CommCenter` 打开 `/dev/mux.h5-baseband` 时在内核 `mac_vnode_check_open` 阶段被 `EPERM` 拦截，触发 35+ 次崩溃重启循环并卡死在启动画面。
@@ -156,47 +173,39 @@ iPhone2G-iOS4.1/
 ### 4. 恢复 Ramdisk 修补（`scripts/patch_ramdisk_usb.py`）
 - `/System/Library/AppleUSBDevice/USBDeviceConfiguration.plist`：将 `devices["iPhone1,1"]["ConfigurationDescriptors"]` 设为 `"standardMuxOnly"`，修复 4.1 恢复 Ramdisk 在 macOS 上的 USB 枚举。
 - `/usr/sbin/asr`：修补偏移 `0x1340e`（`10 48 -> f5 e7`）跳过镜像签名校验，并原位重算更新 `CodeDirectory`（`0xfade0c02`）第 19 页 SHA-1 哈希槽。
+- `/usr/local/share/restore/options.plist`：将 `SystemPartitionSize` 从 `680` 提升至 `800` MiB，确保扩充 `+32 MiB` 的越狱 RootFS（`702.1 MiB`）通过 ASR 校验。
 
-### 5. 定制 RootFS（`scripts/build_custom_ipsw.py`）
-注入 `4.1 N82AP` RootFS（`018-7060-114.dmg`，`HFSX`）：
-- `/System/Library/CoreServices/SpringBoard.app/M68AP.plist`：由原厂 4.1 `N82AP.plist` 程序化生成并应用 6 项 M68 差异覆写（`delay-sleep-for-headset-click=True`、`gps=False`、`marketing-name="iPhone"`、`mms=False`、`peer-peer=False`、`telephony-maximum-generation=2.5`）。
+### 5. 定制 RootFS 与刷机包（`scripts/build_custom_ipsw.py`）
+注入 `4.1 N82AP` RootFS（`018-7060-114.dmg`，`HFSX`，注入前先扩容 `+32 MiB` 并对全部注入文件执行 `hfsplus extract` 逐字节回读校验；`MinimumSystemPartition=800`，默认在 `all_flash.m68ap.production/` 保留原厂 3.1.3 `LLB`/`iBoot`，并通过 `idevicerestore --ipsw-info` 校验）：
+- `/System/Library/CoreServices/SpringBoard.app/M68AP.plist`：由原厂 4.1 `N82AP.plist` 程序化生成并应用 6 项 M68 差异覆写（`delay-sleep-for-headset-click=True`、`gps=False`、`marketing-name="iPhone"`、`mms=False`、`peer-peer=False`、`telephony-maximum-generation=2.5`），支持 `--homescreen-wallpaper`、`--multitasking`、`--battery-percentage`。
 - `/private/etc/bluetool/iPhone1,1.{boot,deepsleep,init}.script`：自 3.1.3 RootFS 提取并注入。
 - `/System/Library/PrivateFrameworks/Celestial.framework/M68/`（12 个 plist）与 `/System/Library/Frameworks/AVFoundation.framework/M68/`（4 个 plist）：克隆自 `N82`。
 - `/System/Library/LaunchDaemons/`：为 `fairplayd.N82.plist`、`securekeyvaultd.N82.plist` 添加 `iPhone1,1`，并在 `fairplayd.default.plist` 中排除 `iPhone1,1` 避免无限重启。
 - `/usr/libexec/lockdownd`：修补 `0xd830`（`va 0xe830`，`2c209de5 -> 5f0100ea` `b 0xedb4`）启用出厂已激活（FactoryActivated）路径。
-- `/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio`：将机型表偏移 `0x1c9d48` 的 `N82` 改为 `M68`。
+- `/usr/libexec/keybagd`：将 `effaceable_get_locker`（`0x5458`）与 `effaceable_set_locker`（`0x558c`）重定向读写 `/private/var/keybags/effaceable_bag1.bin`，并用 3 处 `nop`（`0x3c04`、`0x3c2c`、`0x3cb0`）修复 `main()` 逻辑，确保重启后锁屏密码完整保留且无需接触 NOR。
+- `/usr/sbin/mediaserverd`：Hook `_CMSessionMgrVibrateForSystemSound`（`0xb788 -> 0x1a04`）调用 `CoreTelephony` `_CTServerConnectionCreate` 与 `_CTServerConnectionSetVibratorState` 驱动 M68 基带震动。
+- `/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin/VirtualAudio`：移植 3.1.3 M68AP 原版 `VirtualAudio`（`1,125,696 B`，保留完整 `RoutingHandler_*_M68` 与 `CoreTelephony` 基带音频路由），并应用 3 处 iOS 4.1 兼容补丁：
+  1. 将 4.1 移除的 `_IAPAudioGetDeviceState` 懒加载桩 `@ 0x104d88` 改为 `bx lr`（`08f49fe5 -> 1eff2fe1`）。
+  2. 将 `0xf9b60` 的 `CoreTelephony.framework` `dlopen()` 路径从 `PrivateFrameworks` 改为 `Frameworks`。
+  3. 将 `lazy_bind`（`0x10d2d6`）与 `LC_SYMTAB`（`0x11073c`）中的 `_IAPAudioGetDeviceState` 重命名为同长度导出符号 `_IAPAudioStartRecording`，确保 `dlopen(..., RTLD_NOW)` 顺利通过。
 - `/System/Library/Caches/com.apple.kernelcaches/kernelcache`：写入修补后的 `kernelcache.m68ap.4.1.img3`。
 
----
-
-## 开发者内容：
-
-欢迎开发者基于已有分析线索继续完善剩余硬件功能：
-
-1. **底部扬声器与麦克风（`VirtualAudio` `!dev` / `560227702`）**：
-   - **已捕获日志**：`mediaserverd` 中 `VirtualAudio_PlugIn` 在 `RoutingManager.cpp{392}` 抛出 `std::runtime_error: "Unable to set category."`，导致 `CreateVirtualAudioDevice()` 失败，所有音效与外放均报 `error 560227702`（`kAudioHardwareBadDeviceError`）。
-   - **原因定位**：4.1 内核虽保留 `AppleWM8758Audio`（`0x8054e000`），但其暴露的 FourCC 数据源/端口仍为 M68 早期形式（`'line'`、`'emic'`）；而 4.1 `VirtualAudio` 删除了全部 `RoutingHandler_*_M68`，`GetRoutingDatabase_N82` 期望匹配 `WM8991` 的 `'imic'`、`'smic'`、`'rcvr'`、`'spkr'` 端口控件。
-   - **后续方向**：修改内核 `AppleWM8758Audio` / `AppleEmbeddedAudio` 暴露兼容 N82 `GetRoutingDatabase_N82` 的端口/控件结构，或在 `VirtualAudio` 中为 M68 映射适配路由。
-2. **震动器**：
-   - **已探明线索**：4.1 `N82AP` 使用 DeviceTree `/arm-io/timer/vibrator`（`device_type = 'pwm'`）；`M68AP` 没有 PWM 震动节点，3.1.3 `VirtualAudio` 与 `Celestial` 均通过 `_CTServerConnectionSetVibratorState` 走基带/PMU/GPIO 路径控制。
-3. **DeepSleep 睡死**：
-   - 在 `h5sandbox` 启用完整基带与蓝牙后，设备进入 DeepSleep 会彻底卡死。需排查 DeviceTree 唤醒源（`/arm-io/power`、`/arm-io/i2c0/pmu`、`/buttons/function-wake_button_hold`）、`S5L8900X` 睡眠唤醒流程及 `AppleBaseband` / `MuxIOH5Adapter` 电源状态回调（`powerStateWillChangeTo` / `setPowerState`）。
-4. **传感器（`als,tsl2561` 光线/距离）**：
-   - 对比 3.1.3 与 4.1 内核及用户态传感器驱动、DeviceTree `/arm-io/i2c0/als` 属性与校准表。
-5. **Wi-Fi 二次重连失败**：
-   - 排查 `configd` / `wifid` 或 `AppleMRVL868x` 在断开与重连之间的电源/状态缓存问题。
+### 6. 可选 Cydia 越狱与完美引导（`scripts/build_m68_jb.py`、`scripts/build_m68_untethered.py`）
+- **Cydia 越狱 + OpenSSH（`--jailbreak`）**：在 M68AP 4.1 内核上叠加 12 处 `8B117` ARMv6 越狱补丁（与 M68 硬件补丁零冲突）生成 `out/kernelcache.m68ap.4.1.jb.img3`，RootFS 扩容 `+32 MiB`（`702.1 MiB`）并集成 Legacy-iOS-Kit ARMv6 套件（`fstab_old`、`freeze` Cydia/APT/dpkg、`melder`、`cydiasubstrate5`、`nostash` 与可选 `openssh`/`openssl`）输出 `out/custom_ipsw_4.1_m68ap_jb/`。
+- **完美冷启动引导（`--untethered`）**：构建支持 NOR 写入的 `LLB.m68ap.4.1.untether.img3`（`0x95DC` RSA 绕过）与 `iBoot.m68ap.4.1.untether.img3`（`0x1A29C` RSA、`0x126A2` `debug-enabled`、`0x18026700` 重定位 865B Thumb-1 GPT/MBR 解析钩子、`0x121E8 -> 0x18025F38` 单引用冷启动参数并支持 `--no-verbose-boot`），配合 `AppleImage3NORAccess` 恢复内核（NOR 总体积 `649,944 B`，比原厂少 `4,364 B`，NVRAM 前空余约 `300 KiB`）；附带 `scripts/test_untethered_ram.sh` 用于零 NOR 写入 RAM `fsboot` 验证。
 
 ---
 
 ## 致谢（Credits）
 
+- **[@PeterDobbyojtu](https://github.com/Peterdobby) 与 [`Peterdobby/iPodTouch1G-iOS4.1`](https://github.com/Peterdobby/iPodTouch1G-iOS4.1)**：特别感谢 **`@PeterDobbyojtu`** 及 **`iPodTouch1G-iOS4.1`** 仓库！该项目针对 S5L8900 iOS 4.1 的底层逆向研究、Thumb-1 GPT/MBR `iBoot` 完美引导钩子、原生 macOS Pwnage 2.0 整合、`idevicerestore --ipsw-info` 校验以及 HFSX 分区扩容加固思路，对本项目的完成和本次发布起到了至关重要的作用。
 - **planetbeing 与 `xpwn` 贡献者**：提供 `xpwntool`、`dmg`、`hfsplus` 以及 IMG3/8900/`complzss`/`encrcdsa` 格式工具。
 - **libimobiledevice 项目组**（`Nikias Bassen / nikias` 及所有贡献者）：提供 `irecovery`、`libirecovery`、`idevicerestore`、`idevicesyslog`、`ideviceinfo`、`usbmuxd`、`libplist`、`libtatsu`。
-- **LukeZGD / Legacy-iOS-Kit**：提供 `tools/macos/` 中打包使用的 macOS 通用架构（`x86_64` + `arm64`）工具链预编译二进制。
-- **iH8sn0w**：**iREB**（稳定支持 iPhone 2G S5L8900 DFU 的经典工具）。
+- **LukeZGD / Legacy-iOS-Kit**：提供 `tools/macos/` 中打包使用的 macOS 通用架构（`x86_64` + `arm64`）工具链预编译二进制、ARMv6 Cydia/OpenSSH 越狱资源包，以及 S5L8900 Pwnage 2.0（`device_s5l8900xall()`）与 macOS 访达设备进程屏蔽思路。
+- **iH8sn0w**：**iREB**（早期 Windows 下支持 iPhone 2G S5L8900 Pwned DFU 的经典工具）。
 - **iPhone Dev-Team**：早期 S5L8900 `Pwnage` / `redsn0w` 技术研究。
 - **The iPhone Wiki & AppleDB**：公开整理 iPhone 2G 3.1.3（`7E18`）与 iPhone 3G 4.1（`8B117`）固件解密密钥。
-- 特别感谢Legacy iOS 越狱社区中所有匿名研究者、开发者与贡献者，正是你们的开源工具、脚本与文档让这一切成为可能。
+- 特别感谢 Legacy iOS 社区中所有研究人员、测试者与贡献者，正是开源工具、脚本与技术文档的积累让初代 iPhone 2G 平稳运行 iOS 4.1 成为现实。
 
 ---
 

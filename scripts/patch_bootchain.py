@@ -144,19 +144,27 @@ def patch_ramdisk_phys(buf: bytearray, name: str, base: int):
     return idx
 
 
-def patch_ibec_normal_bootargs_and_debug(ibec: bytearray):
-    """Redirect normal (non-ramdisk) boot-args in release iBEC and force /chosen/debug-enabled=1."""
+def patch_ibec_normal_bootargs_and_debug(ibec: bytearray, verbose_boot: bool = True):
+    """Redirect normal boot-args via format string @ 0x7ea8 (preserving shared "" @ 0x7bf0 for FindNode) and force debug-enabled=1."""
     assert ibec[0x7bf0:0x7bf4] == struct.pack("<I", 0x18013684), (
-        f"Unexpected iBEC normal boot-args literal @ 0x7bf0: {ibec[0x7bf0:0x7bf4].hex()}"
+        f"Unexpected iBEC empty string literal @ 0x7bf0: {ibec[0x7bf0:0x7bf4].hex()}"
+    )
+    assert ibec[0x7ea8:0x7eac] == struct.pack("<I", 0x18013ff0), (
+        f"Unexpected iBEC boot-args format literal @ 0x7ea8: {ibec[0x7ea8:0x7eac].hex()}"
     )
     cert_marker = b"Reliance on this certificate"
     assert ibec[0x16be8 : 0x16be8 + len(cert_marker)] == cert_marker, (
         "Expected Apple CA CPS text slot @ 0x16be8 not found in iBEC"
     )
-    normal_args = b"-v debug=0x14e amfi=0xff cs_enforcement_disable=1\x00"
-    ibec[0x16be8 : 0x16be8 + len(normal_args)] = normal_args
-    ibec[0x7bf0:0x7bf4] = struct.pack("<I", 0x18016be8)
-    print(f"[iBEC] Patched normal boot-args literal @ 0x7bf0 -> 0x18016be8 ({normal_args[:-1].decode()})")
+    if verbose_boot:
+        boot_args_fmt = b"%s -v debug=0x14e amfi=0xff amfi_get_out_of_my_way=1 cs_enforcement_disable=1 \x00"
+    else:
+        boot_args_fmt = b"%s amfi=0xff amfi_get_out_of_my_way=1 cs_enforcement_disable=1 \x00"
+    assert len(boot_args_fmt) <= 128
+    ibec[0x16be8 : 0x16be8 + len(boot_args_fmt)] = boot_args_fmt
+    ibec[0x7ea8:0x7eac] = struct.pack("<I", 0x18016be8)
+    mode_lbl = "verbose" if verbose_boot else "apple-logo"
+    print(f"[iBEC] Patched boot-args ({mode_lbl}) format literal @ 0x7ea8 -> 0x18016be8 ({boot_args_fmt[:-1].decode()})")
 
     assert ibec[0x7f3a:0x7f3e] == bytes.fromhex("03f0fdfc"), (
         f"Unexpected iBEC debug-enabled gate @ 0x7f3a: {ibec[0x7f3a:0x7f3e].hex()}"
@@ -654,8 +662,10 @@ def patch_kernel_mux_h5_adapter(
     gf_va = 0x80333960
     sf_va = 0x803339A0
     tr_va = 0x80333A20
+    gf_tr_va = 0x80333A34
     enable_h5_lit_va = sf_va + 0x50
     setflags_lit_va = tr_va + 0x0C
+    getflags_lit_va = gf_tr_va + 0x0C
     enable_h5_va = reloc_word(0xC0611A39)
 
     assert buf[0x2F6000:0x2F6004] == bytes.fromhex("cefaedfe"), "Unexpected BasebandSPI Mach-O magic @ 0x2f6000"
@@ -758,12 +768,28 @@ def patch_kernel_mux_h5_adapter(
     assert len(tr_blob) == 0x14
     buf[va4_to_off(tr_va) : va4_to_off(tr_va) + len(tr_blob)] = tr_blob
 
+    # Dedicated ASMIOCGETFLAGS trampoline so 0x8034841e..0x80348421 retains stock `movs r0, #0; b 0x803484ec`
+    # (0x803483e8 handles CommCenter sleep ioctl 0x200078c8 by branching directly to 0x8034841e).
+    gf_tr_blob = struct.pack(
+        "<6H2I",
+        0x1C30,
+        0x4651,
+        thumb_ldr_pc(3, gf_tr_va + 0x04, getflags_lit_va),
+        0x4798,
+        thumb_ldr_pc(3, gf_tr_va + 0x08, gf_tr_va + 0x10),
+        0x4718,
+        gf_va | 1,
+        0x803484B9,
+    )
+    assert len(gf_tr_blob) == 0x14
+    buf[va4_to_off(gf_tr_va) : va4_to_off(gf_tr_va) + len(gf_tr_blob)] = gf_tr_blob
+
     gf_hook_off = va4_to_off(0x80348418)
     assert buf[gf_hook_off : gf_hook_off + 10] == bytes.fromhex("544600232360002064e0"), (
         f"Unexpected ASMIOCGETFLAGS bytes @ 0x80348418: {buf[gf_hook_off : gf_hook_off + 10].hex()}"
     )
-    bl_gf_hi, bl_gf_lo = thumb_bl(0x8034841C, gf_va)
-    buf[gf_hook_off : gf_hook_off + 10] = struct.pack("<5H", 0x1C30, 0x4651, bl_gf_hi, bl_gf_lo, 0xE04A)
+    bl_gf_hi, bl_gf_lo = thumb_bl(0x80348418, gf_tr_va)
+    buf[gf_hook_off : gf_hook_off + 10] = struct.pack("<5H", bl_gf_hi, bl_gf_lo, 0x46C0, 0x2000, 0xE064)
 
     sf_hook_off = va4_to_off(0x80348422)
     assert buf[sf_hook_off : sf_hook_off + 4] == bytes.fromhex("574862e0"), (
@@ -772,21 +798,25 @@ def patch_kernel_mux_h5_adapter(
     bl_sf_hi, bl_sf_lo = thumb_bl(0x80348422, tr_va)
     buf[sf_hook_off : sf_hook_off + 4] = struct.pack("<2H", bl_sf_hi, bl_sf_lo)
 
-    h5_flag_slice = bytes(buf[va4_to_off(gf_va) : va4_to_off(0x80333A40)])
+    h5_flag_slice = bytes(buf[va4_to_off(gf_va) : va4_to_off(0x80333A48)])
     for name, s_va, e_va, reqs in [
         ("getFlags_41", gf_va, gf_va + 0x34, ["beq\t0x8033398a", "pop\t{r4, pc}"]),
         ("setFlags_41", sf_va, sf_va + 0x48, ["beq\t0x803339d4", "beq\t0x803339e2", "pop\t{r4, r5, pc}"]),
         ("setFlags_tramp", tr_va, tr_va + 0x0C, ["blx\tr3", "bx\tr3"]),
+        ("getFlags_tramp", gf_tr_va, gf_tr_va + 0x0C, ["blx\tr3", "bx\tr3"]),
     ]:
         dis_f = disasm_region(h5_flag_slice, gf_va, s_va - gf_va, e_va - gf_va)
         assert "<unknown>" not in dis_f, f"Invalid opcode in {name}:\n{dis_f}"
         for req in reqs:
             assert req in dis_f, f"Missing {req!r} in {name}:\n{dis_f}"
     dis_ioctl = disasm_region(bytes(buf[gf_hook_off : gf_hook_off + 0x18]), 0x80348418, 0, 14)
-    assert "bl\t0x80333960" in dis_ioctl and "b\t0x803484b8" in dis_ioctl and "bl\t0x80333a20" in dis_ioctl, (
-        f"Unexpected bsdIoctl hook disassembly:\n{dis_ioctl}"
-    )
-    print("[kernelcache] Restored ASMIOCGETFLAGS / ASMIOCSETFLAGS in 4.1 bsdIoctl -> MuxIOH5Adapter::enableH5 (verified)")
+    assert (
+        "bl\t0x80333a34" in dis_ioctl
+        and "movs\tr0, #0" in dis_ioctl
+        and "b\t0x803484ec" in dis_ioctl
+        and "bl\t0x80333a20" in dis_ioctl
+    ), f"Unexpected bsdIoctl hook disassembly:\n{dis_ioctl}"
+    print("[kernelcache] Restored ASMIOCGETFLAGS / ASMIOCSETFLAGS in 4.1 bsdIoctl -> MuxIOH5Adapter::enableH5 (sleep landing pad 0x8034841e preserved, verified)")
 
     assert h5_mode in (
         "full",
@@ -1076,8 +1106,7 @@ def patch_kernel_mux_h5_adapter(
             struct.pack_into("<I", buf, ptr_off, wrapped)
 
         wrapped_gf = emit_std_wrapper("getFlg", gf_va | 1)
-        bl_w_hi, bl_w_lo = thumb_bl(0x8034841C, wrapped_gf & ~1)
-        struct.pack_into("<2H", buf, va4_to_off(0x8034841C), bl_w_hi, bl_w_lo)
+        struct.pack_into("<I", buf, va4_to_off(getflags_lit_va), wrapped_gf)
 
         wrapped_sf = emit_std_wrapper("setFlg", sf_va | 1)
         struct.pack_into("<I", buf, va4_to_off(setflags_lit_va), wrapped_sf)
@@ -1209,12 +1238,60 @@ def wrap_8900(payload: bytes, wtf_template: bytes) -> bytes:
     return out
 
 
+STOCK_WTF_SHA1 = "cb96954185a91712c47f20adb519db45a318c30f"
+PWNED_WTF_SHA256 = "46208102527414183a8f307cbc17ad20893028267c753f3e528de8450d599605"
+KEY_837 = bytes.fromhex("188458A6D15034DFE386F23B61D43774")
+
+
+def build_pwned_wtf_s5l8900xall(raw: bytes) -> bytes:
+    """Build Pwnage 2.0 patched WTF.s5l8900xall.pwned.dfu for native macOS WTF (0x1222) -> Pwned DFU (0x1227).
+
+    Matches Legacy-iOS-Kit's device_s5l8900xall() Pwnage 2.0 payload byte-for-byte
+    (SRTG: iBoot-636.66.3x, IMG3/8900 signature check bypassed).
+    """
+    assert len(raw) == 62602, f"Unexpected WTF.s5l8900xall size: {len(raw)}"
+    assert hashlib.sha1(raw).hexdigest() == STOCK_WTF_SHA1, "Unexpected WTF.s5l8900xall SHA-1"
+
+    buf = bytearray(raw)
+    # 1. Extend 8900 cert_len by 0x54 (84 bytes) for Pwnage 2.0 X.509 stack overflow
+    assert struct.unpack_from("<I", buf, 0x18)[0] == 0x0C0A
+    struct.pack_into("<I", buf, 0x18, 0x0C5E)
+    # 2. Mark SRTG string iBoot-636.66.33 -> iBoot-636.66.3x
+    assert buf[0x00A80:0x00A8F] == b"iBoot-636.66.33"
+    buf[0x00A8E] = ord("x")
+    # 3. Bypass signature check failure in loaded WTF (negs r0, r0 -> movs r0, #0)
+    assert buf[0x080FC:0x080FE] == bytes.fromhex("4042")
+    buf[0x080FC:0x080FE] = bytes.fromhex("0020")
+    # 4. Adjust ASN.1 DER certificate lengths by +0x54 and append 84-byte Pwnage 2.0 tail
+    assert buf[0x0F13E] == 0x4B and buf[0x0F388] == 0x01
+    buf[0x0F13E] = 0x9F
+    buf[0x0F388] = 0x55
+    tail = b"\x00" * 48 + struct.pack("<I", 1) + b"\x00" * 28 + struct.pack("<I", 0x200057EC)
+    assert len(tail) == 0x54
+    buf.extend(tail)
+    # 5. Recompute 8900 header signature (AES-CBC Key 837 over SHA-1(header[:0x40])[:16])
+    hdr_sig = AES.new(KEY_837, AES.MODE_CBC, b"\x00" * 16).encrypt(
+        hashlib.sha1(buf[:0x40]).digest()[:16]
+    )
+    buf[0x40:0x50] = hdr_sig
+
+    out_bytes = bytes(buf)
+    got_sha256 = hashlib.sha256(out_bytes).hexdigest()
+    assert got_sha256 == PWNED_WTF_SHA256, f"Pwned WTF SHA-256 mismatch: {got_sha256}"
+    return out_bytes
+
+
 def main():
     parser = argparse.ArgumentParser(description="Patch 3.1.3 M68AP bootchain and 4.1 kernelcache.")
     parser.add_argument(
         "--diag-variants",
         action="store_true",
         help="Also build diagnostic kernelcache bisect variants into out/diag/.",
+    )
+    parser.add_argument(
+        "--no-verbose-boot",
+        action="store_true",
+        help="Disable verbose boot (-v) so the device boots with the stock Apple logo instead of scrolling kernel logs.",
     )
     args = parser.parse_args()
 
@@ -1225,6 +1302,12 @@ def main():
         ibec_tmpl = z3.read("Firmware/dfu/iBEC.m68ap.RELEASE.dfu")
         iboot_tmpl = z3.read("Firmware/all_flash/all_flash.m68ap.production/iBoot.m68ap.RELEASE.img3")
         wtf_tmpl = z3.read("Firmware/dfu/WTF.m68ap.RELEASE.dfu")
+        wtf_all_raw = z3.read("Firmware/dfu/WTF.s5l8900xall.RELEASE.dfu")
+
+    pwned_wtf = build_pwned_wtf_s5l8900xall(wtf_all_raw)
+    pwned_wtf_out = os.path.join(OUT_DIR, "WTF.s5l8900xall.pwned.dfu")
+    open(pwned_wtf_out, "wb").write(pwned_wtf)
+    print(f"[WTF/Pwnage 2.0] Built {pwned_wtf_out} ({len(pwned_wtf)} B, SHA-256: {PWNED_WTF_SHA256})")
 
     llb_raw, llb_sz = parse_img3_data(llb_tmpl)
     ibss_raw, ibss_sz = parse_img3_data(ibss_tmpl)
@@ -1264,11 +1347,12 @@ def main():
     patch_virtbase(ibec, "iBEC", 0x18000000)
     patch_kc_path(ibec, "iBEC")
     patch_ramdisk_phys(ibec, "iBEC", 0x18000000)
-    patch_ibec_normal_bootargs_and_debug(ibec)
+    patch_ibec_normal_bootargs_and_debug(ibec, verbose_boot=not args.no_verbose_boot)
     rd_idx = ibec.find(old_rd_args)
     assert rd_idx != -1, "iBEC rd=md0 string not found"
-    ibec[rd_idx : rd_idx + len(old_rd_args)] = new_rd_args.ljust(len(old_rd_args), b"\x00")
-    print(f"[iBEC] Patched tethered ramdisk boot-args @ {rd_idx:#x} -> {new_rd_args[:-1].decode()}")
+    new_ibec_rd_args = b"rd=md0\x00"
+    ibec[rd_idx : rd_idx + len(old_rd_args)] = new_ibec_rd_args.ljust(len(old_rd_args), b"\x00")
+    print(f"[iBEC] Patched tethered ramdisk boot-args @ {rd_idx:#x} -> {new_ibec_rd_args[:-1].decode()}")
     ibec_img3 = patch_img3_in_place(ibec_tmpl, bytes(ibec))
     open(os.path.join(OUT_DIR, "iBEC.m68ap.4.1.dfu"), "wb").write(ibec_img3)
     wtf_ibec_8900 = wrap_8900(bytes(ibec), wtf_tmpl)
@@ -1385,7 +1469,10 @@ def main():
     assert decompressed[0x5D96BA:0x5D96BE] == bytes.fromhex("00207047")
     assert decompressed[0x5D96F4:0x5D96F8] == bytes.fromhex("00207047")
     ioctl_off = 0x80348418 - 0x802CE000 + 0x297000
-    assert decompressed[ioctl_off : ioctl_off + 4] == bytes.fromhex("301c5146")
+    bl_gf_hi, bl_gf_lo = thumb_bl(0x80348418, 0x80333A34)
+    assert decompressed[ioctl_off : ioctl_off + 10] == struct.pack("<5H", bl_gf_hi, bl_gf_lo, 0x46C0, 0x2000, 0xE064)
+    gf_tr_off = 0x80333A34 - 0x802CE000 + 0x297000
+    assert decompressed[gf_tr_off + 0x0C : gf_tr_off + 0x14] == struct.pack("<2I", 0x80333961, 0x803484B9)
     for s_fo, p_fo, n in [
         (0x380B9C, 0x380BA8, 0x33),
         (0x380EC0, 0x380ECC, 0x76),

@@ -28,9 +28,12 @@ HFSPLUS = os.path.join(TOOLS_DIR, "hfsplus")
 RD_DMG = os.path.join(WORK_DIR, "build", "ramdisk_4.1_restore.dmg")
 RD_IMG3 = os.path.join(OUT_DIR, "ramdisk_4.1_restore.img3")
 CUSTOM_IPSW_RD = os.path.join(OUT_DIR, "custom_ipsw_4.1_m68ap", "018-7079-079.dmg")
+CUSTOM_IPSW_JB_RD = os.path.join(OUT_DIR, "custom_ipsw_4.1_m68ap_jb", "018-7079-079.dmg")
 
 PLIST_IN_RD = "/System/Library/AppleUSBDevice/USBDeviceConfiguration.plist"
 ASR_IN_RD = "/usr/sbin/asr"
+OPTIONS_IN_RD = "/usr/local/share/restore/options.plist"
+SYSTEM_PARTITION_SIZE_MIB = 800
 RD_IV = "a0fc6ca4ef7ef305d975e7f881ddcc7f"
 RD_KEY = "18eab1ba646ae018b013bc959001fbde"
 
@@ -133,6 +136,9 @@ def main():
         orig_asr = os.path.join(tmp, "asr.orig")
         patched_asr = os.path.join(tmp, "asr.patched")
         verify_asr = os.path.join(tmp, "asr.verify")
+        orig_opts = os.path.join(tmp, "options.orig.plist")
+        patched_opts = os.path.join(tmp, "options.patched.plist")
+        verify_opts = os.path.join(tmp, "options.verify.plist")
 
         run_hfsplus("extract", PLIST_IN_RD, orig_plist)
         with open(orig_plist, "rb") as f:
@@ -151,6 +157,16 @@ def main():
         run_hfsplus("extract", ASR_IN_RD, orig_asr)
         patch_asr_binary(orig_asr, patched_asr)
 
+        run_hfsplus("extract", OPTIONS_IN_RD, orig_opts)
+        with open(orig_opts, "rb") as f:
+            opts = plistlib.loads(f.read())
+        assert opts.get("SystemPartitionSize") == 680, f"Unexpected SystemPartitionSize: {opts!r}"
+        opts["SystemPartitionSize"] = SYSTEM_PARTITION_SIZE_MIB
+        opts_bytes = plistlib.dumps(opts, fmt=plistlib.FMT_XML)
+        with open(patched_opts, "wb") as f:
+            f.write(opts_bytes)
+        print(f"Patched {OPTIONS_IN_RD}: SystemPartitionSize 680 -> {SYSTEM_PARTITION_SIZE_MIB} MiB")
+
         new_rd_size = len(rd_dec) + 524288
         run_hfsplus("grow", str(new_rd_size))
         run_hfsplus("rm", PLIST_IN_RD)
@@ -160,6 +176,10 @@ def main():
         run_hfsplus("rm", ASR_IN_RD)
         run_hfsplus("add", patched_asr, ASR_IN_RD)
         run_hfsplus("chmod", "755", ASR_IN_RD)
+
+        run_hfsplus("rm", OPTIONS_IN_RD)
+        run_hfsplus("add", patched_opts, OPTIONS_IN_RD)
+        run_hfsplus("chmod", "644", OPTIONS_IN_RD)
 
         run_hfsplus("extract", PLIST_IN_RD, verify_plist)
         with open(verify_plist, "rb") as f:
@@ -181,6 +201,12 @@ def main():
         )
         print("[OK] Verified re-extracted /usr/sbin/asr (bytes + CodeDirectory page 19 SHA-1)")
 
+        run_hfsplus("extract", OPTIONS_IN_RD, verify_opts)
+        with open(verify_opts, "rb") as f:
+            opts_ver = plistlib.loads(f.read())
+        assert opts_ver.get("SystemPartitionSize") == SYSTEM_PARTITION_SIZE_MIB, f"Verified options.plist mismatch: {opts_ver!r}"
+        print(f"[OK] Verified re-extracted {OPTIONS_IN_RD} (SystemPartitionSize={SYSTEM_PARTITION_SIZE_MIB})")
+
     with open(RD_DMG, "rb") as f:
         rd_patched = f.read()
     assert rd_patched[0x400:0x402] in (b"H+", b"HX"), "HFS+ header corrupted after patch!"
@@ -190,12 +216,13 @@ def main():
         f.write(img3_bytes)
     print(f"[OK] Built patched ramdisk IMG3 -> {RD_IMG3} ({len(img3_bytes)} bytes)")
 
-    if os.path.isdir(os.path.dirname(CUSTOM_IPSW_RD)):
-        shutil.copy2(RD_IMG3, CUSTOM_IPSW_RD)
-        h1 = sha256_file(RD_IMG3)
-        h2 = sha256_file(CUSTOM_IPSW_RD)
-        assert h1 == h2, f"SHA-256 mismatch: {h1} != {h2}"
-        print(f"[OK] Synced to {CUSTOM_IPSW_RD}\nSHA-256: {h1}")
+    h1 = sha256_file(RD_IMG3)
+    for dst_rd in (CUSTOM_IPSW_RD, CUSTOM_IPSW_JB_RD):
+        if os.path.isdir(os.path.dirname(dst_rd)):
+            shutil.copy2(RD_IMG3, dst_rd)
+            h2 = sha256_file(dst_rd)
+            assert h1 == h2, f"SHA-256 mismatch for {dst_rd}: {h1} != {h2}"
+            print(f"[OK] Synced to {dst_rd}\nSHA-256: {h1}")
 
 
 if __name__ == "__main__":

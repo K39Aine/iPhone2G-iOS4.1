@@ -3,7 +3,7 @@ set -euo pipefail
 
 # End-to-end reproducible build script for iPhone 2G (M68AP) -> iOS 4.1 (8B117)
 # Usage:
-#   ./build_all.sh [--diag-variants] [--skip-sha]
+#   ./build_all.sh [--jailbreak] [--untethered] [--no-verbose-boot] [--no-openssh] [--stashing] [--diag-variants] [--homescreen-wallpaper] [--multitasking] [--battery-percentage] [--skip-sha]
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IPSW_DIR="${IPSW_DIR:-${REPO_ROOT}/ipsw}"
@@ -11,12 +11,50 @@ WORK_DIR="${WORK_DIR:-${REPO_ROOT}/work}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/out}"
 TOOLS_DIR="${TOOLS_DIR:-${REPO_ROOT}/tools/macos}"
 
-DIAG_FLAG=""
+BOOTCHAIN_ARGS=()
+UNTETHER_ARGS=()
+CUSTOM_IPSW_ARGS=()
+BUILD_JB=0
+BUILD_UNTETHERED=0
+JB_ARGS=()
 SKIP_SHA=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --diag-variants)
-      DIAG_FLAG="--diag-variants"
+      BOOTCHAIN_ARGS+=(--diag-variants)
+      shift
+      ;;
+    --no-verbose-boot)
+      BOOTCHAIN_ARGS+=(--no-verbose-boot)
+      UNTETHER_ARGS+=(--no-verbose-boot)
+      shift
+      ;;
+    --homescreen-wallpaper)
+      CUSTOM_IPSW_ARGS+=(--homescreen-wallpaper)
+      shift
+      ;;
+    --multitasking)
+      CUSTOM_IPSW_ARGS+=(--multitasking)
+      shift
+      ;;
+    --battery-percentage)
+      CUSTOM_IPSW_ARGS+=(--battery-percentage)
+      shift
+      ;;
+    --jailbreak|--jb)
+      BUILD_JB=1
+      shift
+      ;;
+    --untethered)
+      BUILD_UNTETHERED=1
+      shift
+      ;;
+    --no-openssh)
+      JB_ARGS+=(--no-openssh)
+      shift
+      ;;
+    --stashing)
+      JB_ARGS+=(--stashing)
       shift
       ;;
     --skip-sha)
@@ -24,7 +62,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--diag-variants] [--skip-sha]"
+      echo "Usage: $0 [--jailbreak] [--untethered] [--no-verbose-boot] [--no-openssh] [--stashing] [--diag-variants] [--homescreen-wallpaper] [--multitasking] [--battery-percentage] [--skip-sha]"
       exit 0
       ;;
     *)
@@ -96,7 +134,7 @@ python3 "${REPO_ROOT}/scripts/build_hybrid_dt.py"
 
 echo ""
 echo "=== [4/6] Patching bootchain and 4.1 kernelcache ==="
-python3 "${REPO_ROOT}/scripts/patch_bootchain.py" ${DIAG_FLAG}
+python3 "${REPO_ROOT}/scripts/patch_bootchain.py" ${BOOTCHAIN_ARGS[@]+"${BOOTCHAIN_ARGS[@]}"}
 
 echo ""
 echo "=== [5/6] Patching 4.1 Restore Ramdisk ==="
@@ -104,9 +142,21 @@ python3 "${REPO_ROOT}/scripts/patch_ramdisk_usb.py"
 
 echo ""
 echo "=== [6/6] Building custom iOS 4.1 M68AP RootFS & IPSW directory ==="
-python3 "${REPO_ROOT}/scripts/build_custom_ipsw.py"
+python3 "${REPO_ROOT}/scripts/build_custom_ipsw.py" ${CUSTOM_IPSW_ARGS[@]+"${CUSTOM_IPSW_ARGS[@]}"}
+
+if [[ "$BUILD_JB" -eq 1 ]]; then
+  echo ""
+  echo "=== [Optional JB] Building Jailbroken + Cydia iOS 4.1 M68AP RootFS & IPSW ==="
+  python3 "${REPO_ROOT}/scripts/build_m68_jb.py" ${JB_ARGS[@]+"${JB_ARGS[@]}"}
+fi
+
+if [[ "$BUILD_UNTETHERED" -eq 1 ]]; then
+  echo ""
+  echo "=== [Optional Untether] Building M68AP Untethered NOR Bootchain Staging ==="
+  python3 "${REPO_ROOT}/scripts/build_m68_untethered.py" ${UNTETHER_ARGS[@]+"${UNTETHER_ARGS[@]}"}
+fi
 
 echo ""
 echo "=== Build complete! Outputs in ${OUT_DIR} ==="
 ls -lh "${OUT_DIR}"
-echo "Next step: follow FLASHING.md (or FLASHING.zh-CN.md) to boot the Ramdisk, flash RootFS, and tethered-boot iOS 4.1."
+echo "Next step: run ./flash_m68.sh (interactive macOS kit with native Pwnage 2.0) or follow FLASHING.md / FLASHING.zh-CN.md."
